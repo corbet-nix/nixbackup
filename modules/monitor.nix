@@ -548,8 +548,9 @@ in
           # (e.g. a raw journalctl line), which curl's default URL-globbing
           # otherwise refuses to parse ("bad range in position N") before any
           # request is even sent -- percent-encoding alone does not cover it.
-          if curl -sf -g -m 15 -o /dev/null -X POST \
-               ''${token:+-H "Authorization: Bearer $token"} \
+          # The token goes in over stdin (-H @-): an argument is readable by every user of the machine in /proc.
+          if { [ -z "$token" ] || printf 'Authorization: Bearer %s\n' "$token"; } | curl -sf -g -m 15 -o /dev/null -X POST \
+               -H @- \
                "$PUSHURL/$key$PUSHSUFFIX?success=$ok&error=$(printf '%s' "$err" | urlenc)"; then
             echo "nixbackup-monitor: $name success=$ok ''${err:+($err)}''${ZLOOKED:+ [$ZLOOKED datasets looked at]}"
           else

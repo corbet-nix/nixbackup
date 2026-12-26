@@ -1633,6 +1633,7 @@
                     nixbackup.monitor = {
                       enable = true;
                       pushUrl = "https://status.invalid/api";
+                      tokenFile = "/tmp/nbp-token";
                       targets.proof-j = {
                         kind = "stampfile";
                         maxAgeHours = 24;
@@ -1652,9 +1653,11 @@
                 passAsFile = [ "script" ];
               }
               ''
-                echo 'mockcurl() { echo "$*" >> "$PUSHLOG"; return 0; }' > ./prelude.sh
+                echo 'mockcurl() { echo "$*" >> "$PUSHLOG"; cat >> "$STDINLOG"; return 0; }' > ./prelude.sh
                 sed -e 's|curl -sf -g|mockcurl|' "$scriptPath" > ./body.sh
                 cat ./prelude.sh ./body.sh > ./run.sh
+                export STDINLOG=$PWD/stdin.log
+                echo nbp-secret-token > /tmp/nbp-token
                 export PATH="${
                   lib.makeBinPath [
                     pkgs.coreutils
@@ -1678,6 +1681,8 @@
                 row | grep -q 'proof-j.*success=true' || { echo "FAIL — 24 h 2 min is within 24 h + the declared 5 min"; cat push.log; exit 1; }
                 echo 60 > /tmp/nbp-runtime
                 row | grep -q 'proof-j.*success=false' || { echo "FAIL — 24 h 2 min exceeds 24 h + the measured 60 s"; cat push.log; exit 1; }
+                grep -qx 'Authorization: Bearer nbp-secret-token' stdin.log || { echo "FAIL — the token did not reach curl over stdin"; cat stdin.log; exit 1; }
+                if grep -q nbp-secret-token push.log; then echo "FAIL — the token is an argument of curl"; cat push.log; exit 1; fi
                 echo "pending within the first limit, red after it; the limit is the period plus the measured run" > $out
               '';
 
