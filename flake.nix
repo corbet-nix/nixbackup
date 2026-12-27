@@ -756,16 +756,16 @@
                 echo "all assertions held" > $out
               '';
 
-          # The stream receiver's forced command (scripts/app-backups/recv-zfs.py), EXECUTED against a stand-in `zfs`: what znapzend
+          # The stream receiver's forced command (`cbkp recv-zfs` of the release), EXECUTED against a stand-in `zfs`: what znapzend
           # asks inside the sender's own subtree runs (and a receive is never mounted, and is stamped), everything else is refused.
           appbackups-zfs-door-stays-in-its-subtree =
-            pkgs.runCommand "nixbackup-check-appbackups-zfs-door" { nativeBuildInputs = [ pkgs.python3 ]; }
+            pkgs.runCommand "nixbackup-check-appbackups-zfs-door" { nativeBuildInputs = [ (import ./pkgs/cbkp.nix { inherit pkgs; }) ]; }
               ''
                 mkdir arrived bin
                 printf '#!/bin/sh\necho "$@" >> calls\n' > bin/zfs && chmod +x bin/zfs
                 export ZFS=$PWD/bin/zfs
                 p=tank/backups/streams/node-a/drbd
-                run() { SSH_ORIGINAL_COMMAND="$1" python3 -I ${./scripts/app-backups/recv-zfs.py} node-a "$p" "$PWD/arrived" 2>/dev/null; }
+                run() { SSH_ORIGINAL_COMMAND="$1" cbkp recv-zfs node-a "$p" "$PWD/arrived" 2>/dev/null; }
                 ok() { run "$1" || { echo "FAIL — refused: $1" >&2; exit 1; }; echo "ok   — runs: $1"; }
                 no() { if run "$1"; then echo "FAIL — ran: $1" >&2; exit 1; fi; echo "ok   — refused: $1"; }
                 ok "zfs list -H -o name -t filesystem,volume tank"

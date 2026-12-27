@@ -211,7 +211,7 @@ A run:
 0. Optional, with `vfsCache` (crypt buckets only): files that an rclone mount
    of the same bucket holds complete and already uploaded in its VFS cache are
    taken from that cache instead of being downloaded again. As root (the cache
-   belongs to the mount), `scripts/rclone-copy/seed.py` reads the cache's
+   belongs to the mount), `cbkp rclone-seed` reads the cache's
    metadata and stages an item only when it is not dirty (no upload pending),
    every byte range is present, its remote fingerprint matches its size, and the
    copy does not hold that path yet. Each staged file is then proven against the
@@ -788,7 +788,7 @@ modules and execute it against mocks. The complete set:
 | `rclone-copy-cache-seed` | Runs the seed step and the job of a `vfsCache` job against `rclone serve s3` and a VFS cache laid out as rclone writes it. A complete, uploaded item is proven and taken without a download. Dirty, partial and corrupted items are downloaded; the corrupted one is staged, fails `cryptcheck` and is dropped. Only the named remote directory of the cache is read; unnamed, a cache of several remotes gives nothing. A second run takes nothing. Against a server that sends no MD5, nothing is taken. A staging directory holding foreign files fails the run and loses nothing. The leftovers of an interrupted run are cleared. |
 | `modules-evaluate` | All `nixosModules` plus `modules/snapper-backup.nix` evaluate together on `examples/host/configuration.nix`. |
 | `interval-timers-rearm-after-activation` | The monitor, destinations and autobootstrap timers seed `OnActiveSec`, use `OnUnitActiveSec`, and carry no `OnBootSec` or `Persistent`. |
-| `appbackups-zfs-door-stays-in-its-subtree` | Executes `scripts/app-backups/recv-zfs.py` against a stand-in `zfs`: in-subtree commands run, out-of-subtree and mutating commands are refused, receives are unmounted and stamped. |
+| `appbackups-zfs-door-stays-in-its-subtree` | Executes `cbkp recv-zfs` of the release against a stand-in `zfs`: in-subtree commands run, out-of-subtree and mutating commands are refused, receives are unmounted and stamped. |
 | `appbackups-verify-s3` | Executes `scripts/app-backups/verify.sh`: an empty bucket listing verifies, a copy without a listed object fails, and a missing listing fails. |
 | `appbackups-lib-generates` | `lib.appBackups` on `examples/app-backups.nix` generates the expected push job, rsync filters, pull, secrets entries, receiver dataset and verify item; invalid bucket/store combinations are refused. |
 | `appbackup-coverage-lib` | `lib.appBackupCoverage` against a mock `cbkp` enforcing the `cbkp coverage` contract (all four flags required, plan JSON must parse and match): the positive+negative derivation succeeds, `passthru.plan`/`passthru.planFile` hold the passed plan, and custom `fraDir`/`nasDir` values reach `cbkp coverage` verbatim. |

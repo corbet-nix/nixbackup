@@ -6,7 +6,7 @@
 # bucket or its keys. One run per schedule (nixbackup-rclone-copy-<name>.service and its timer):
 #
 #   0. Optional, with `vfsCache` (crypt only): files that an rclone mount of the same bucket holds COMPLETE and UPLOADED in its VFS
-#      cache are taken from there instead of being downloaded again (scripts/rclone-copy/seed.py, as root: the cache is the
+#      cache are taken from there instead of being downloaded again (`cbkp rclone-seed`, as root: the cache is the
 #      mount's). They are staged in `<destination>/.nixbackup-seed`, and each is proven against the bucket with `rclone cryptcheck`
 #      (it encrypts the local file with the nonce of the bucket's object and compares the object's MD5; it reads the object's
 #      header, never its data). Only a proven file is linked to its place in the copy; a file that differs, or whose object carries
@@ -271,13 +271,13 @@ let
     '';
 
   stageName = ".nixbackup-seed";
-  seedScript = ../scripts/rclone-copy/seed.py;
+  cbkp = import ../pkgs/cbkp.nix { inherit pkgs; };
   seed =
     name: j:
     pkgs.writeShellScript "${unitOf name}-seed" ''
       set -u
       export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
-      ${pkgs.python3}/bin/python3 -I ${seedScript} ${esc j.vfsCache} ${esc j.destination} ${esc "${j.destination}/${stageName}"} \
+      ${cbkp}/bin/cbkp rclone-seed ${esc j.vfsCache} ${esc j.destination} ${esc "${j.destination}/${stageName}"} \
         "$STATE_DIRECTORY/seed-list" ${esc j.user} ${esc j.group} ${
           esc (if j.vfsCacheRemote == null then "" else j.vfsCacheRemote)
         } || {

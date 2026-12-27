@@ -13,7 +13,7 @@
 #              nixbackup.destinations (`receiveDestinations` below) so they stay read-only and unmounted.
 #   doors      the ssh keys of the senders, each restricted (`restrict`, `from=`) to a FORCED COMMAND: files keys to rrsync -wo on
 #              their own app's directory (scripts/app-backups/recv-files.sh), sender-node keys to the zfs allowlist of their own subtree
-#              (scripts/app-backups/recv-zfs.py). Opening the ssh port to the senders is the caller's (its firewall knows its links).
+#              (`cbkp recv-zfs`). Opening the ssh port to the senders is the caller's (its firewall knows its links).
 #   verify     `app-backups-verify`, started by `app-backups-arrived.path` whenever a writer drops its arrival stamp (an event, never a
 #              timer), runs scripts/app-backups/verify.sh at IDLE CPU and IO priority, so it never takes performance from the host's
 #              own work. Its verdicts are stamp files (a bare epoch): `monitorTargets` below hands them to nixbackup.monitor as
@@ -31,13 +31,14 @@ let
   zfs = config.boot.zfs.package;
   arrived = "${cfg.stateDir}/arrived";
 
+  cbkp = import ../pkgs/cbkp.nix { inherit pkgs; };
   recvFiles = pkgs.writeShellScript "app-backup-recv-files" ''
     export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.rrsync pkgs.rsync ]}
     exec ${pkgs.bash}/bin/bash ${scripts}/recv-files.sh "$@"
   '';
   recvZfs = pkgs.writeShellScript "app-backup-recv-zfs" ''
     export ZFS=${zfs}/bin/zfs
-    exec ${pkgs.python3}/bin/python3 -I ${scripts}/recv-zfs.py "$@"
+    exec ${cbkp}/bin/cbkp recv-zfs "$@"
   '';
   verifyItems = pkgs.writeText "app-backups-verify.json" (builtins.toJSON cfg.verifyItems);
   q = lib.escapeShellArg;
