@@ -185,7 +185,7 @@ in
     description = "Every backup job with its arrival proof (see modules/backups.nix). The nixbackup modules register their own jobs here.";
     type = lib.types.attrsOf (lib.types.submodule {
       options = {
-        unit = lib.mkOption { type = lib.types.str; description = "The job's systemd service (without .service)."; };
+        unit = lib.mkOption { type = lib.types.str; description = "The job's systemd service (without .service). A backup that no job of this host makes (a provider's own schedule) names its proof unit, `backup-proof-<id>`, and sets `every`."; };
         proof = lib.mkOption {
           type = lib.types.path;
           description = ''
@@ -241,8 +241,10 @@ in
       # `f` creates each registration marker once: its time is when the registration became active (the clock of "pending")
       systemd.tmpfiles.rules = [ "d ${stateDir} 0755 root root -" ] ++ map (name: "f ${stateDir}/.${name}.registered 0644 root root -") (lib.attrNames cfg);
       systemd.services = lib.mkMerge (lib.mapAttrsToList
-        (name: e: {
-          ${e.unit}.unitConfig.OnSuccess = lib.mkIf (e.every == null) [ "backup-proof-${name}.service" ];
+        # an entry may name its own proof unit (`unit`): the first set is empty then, as `every` is set
+        (name: e: lib.optionalAttrs (e.every == null) {
+          ${e.unit}.unitConfig.OnSuccess = [ "backup-proof-${name}.service" ];
+        } // {
           "backup-proof-${name}" = lib.recursiveUpdate {
             description = "Arrival proof of ${e.unit}: its destination holds this run";
             path = [ pkgs.coreutils pkgs.systemd ];

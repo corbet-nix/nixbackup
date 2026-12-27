@@ -1182,6 +1182,31 @@
               && !(c.systemd.services.j.unitConfig ? OnSuccess)
               && c.systemd.services.backup-proof-j.serviceConfig.SuccessExitStatus == "1"
             );
+            # a backup that a provider's schedule makes: no job here, the entry names its own proof unit
+            assert (
+              let
+                c =
+                  (lib.nixosSystem {
+                    inherit system;
+                    modules = [
+                      self.nixosModules.backups
+                      bareStubs
+                      {
+                        nixbackup.backups.p = {
+                          unit = "backup-proof-p";
+                          inherit proof;
+                          runMinutes = 60;
+                          every = 3600;
+                        };
+                      }
+                    ];
+                  }).config;
+              in
+              builtins.all (a: a.assertion) c.assertions
+              && c.systemd.timers.backup-proof-p.timerConfig.OnUnitActiveSec == "3600"
+              && !(c.systemd.services.backup-proof-p.unitConfig ? OnSuccess)
+              && c.nixbackup.proofLimits.p.periodSeconds == 3600
+            );
             pkgs.writeText "nixbackup-backup-proofs" "ok";
 
           destinations-enforce-invariants = assertScript "destinations" units.nixbackup-destinations.script [
