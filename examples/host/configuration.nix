@@ -311,4 +311,24 @@ in
       sourceLabel = "store";
     };
   };
+
+  # Nightly logical PostgreSQL dumps with forced-command receiver, arrival proof
+  # and monitor arrival stamps: placeholder values only.
+  nixbackup.pgDump = {
+    enable = true;
+    cbkpPackage = fakeCbkp;
+    directory = "/tank/backups/pg-dumps";
+    pod = "pg-example-1";
+    databases = {
+      alpha = 26;
+    };
+    arrival.monitorTarget = "example-pg-dumps";
+    receive = {
+      enable = true;
+      from = [ "192.0.2.20" ];
+      authorizedKeys = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExampleEx"
+      ];
+    };
+  };
 }

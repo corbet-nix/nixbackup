@@ -18,7 +18,7 @@ takes this one as an input; its only flake input is `nixpkgs`. See
 
 | output | contents |
 |---|---|
-| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `backups` |
+| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `pgDump`, `backups` |
 | `systemManagerModules` | `snapperBackup` (system-manager only; no `nixosModules` export), `offsiteLuks` (also a `nixosModules` export) |
 | `lib` | `tree`, `appBackups`, `appBackupImage`, `appBackupCoverage` |
 | `checks` | the checks listed under [Checks and tests](#checks-and-tests), for `x86_64-linux` and `aarch64-linux` |
@@ -451,6 +451,42 @@ system-manager.
 | `nixbackup.offsiteLuks.schedule` | string | `"daily"` | `OnCalendar=` of the timer. |
 | `nixbackup.offsiteLuks.randomizedDelaySec` | string | `"1h"` | `RandomizedDelaySec=` of the timer. |
 | `nixbackup.offsiteLuks.connectTimeoutSeconds` | positive int | `10` | SSH `ConnectTimeout=` per address. |
+
+### `nixbackup.pgDump` — `modules/pg-dump.nix`
+
+Nightly logical dumps of a PostgreSQL cluster made from a local pod (`cbkp pgdump home`), the
+optional forced-command SSH receiver for dumps pushed from another cluster (`cbkp pgdump receive`),
+the run's arrival proof (`cbkp pgdump proof`, registered in `nixbackup.backups`), and per-database
+arrival stamps written before `nixbackup-monitor` evaluates (`cbkp pgdump arrival`). All backup
+logic lives in the caller-supplied `cbkp` package; this module wires units, timers, receiver
+account, optional ZFS dataset checks (`findmnt`), and monitor integration from values only.
+
+| option | type | default | purpose |
+|---|---|---|---|
+| `nixbackup.pgDump.enable` | bool | `false` | Enable the dump service, timer, proof, and optional receiver and arrival check. |
+| `nixbackup.pgDump.cbkpPackage` | null or package | `null` | Package providing `bin/cbkp` (`pgdump home\|receive\|proof\|arrival`); required when enabled. |
+| `nixbackup.pgDump.kubectlPackage` | package | `pkgs.kubectl` | `kubectl` used by `cbkp pgdump home`. |
+| `nixbackup.pgDump.postgresqlPackage` | package | `pkgs.postgresql` | PostgreSQL client providing `pg_restore`. |
+| `nixbackup.pgDump.unitName` | string | `"nixbackup-pg-dump"` | Service, timer, and `nixbackup.backups` id. |
+| `nixbackup.pgDump.directory` | string | required | Root directory holding `current/` and `stamp-complete`; absolute, non-root. |
+| `nixbackup.pgDump.dataset` | null or string | `null` | Optional ZFS dataset checked with `findmnt` before `receive` (exits 6 on mismatch) and `arrival` (clears stamps on mismatch). |
+| `nixbackup.pgDump.pod` | string | required | `PGPOD` dumped by `cbkp pgdump home`. |
+| `nixbackup.pgDump.namespace` | string | `"dbs"` | `PGNS` holding the PostgreSQL pod. |
+| `nixbackup.pgDump.kubeconfig` | null or string | `null` | Optional `KUBECONFIG` path for `cbkp pgdump home`. |
+| `nixbackup.pgDump.schedule` | string | `"*-*-* 01:20:00"` | `OnCalendar=` of the dump timer (`Persistent = true`). |
+| `nixbackup.pgDump.timeoutStartSec` | string | `"2h"` | `TimeoutStartSec=` of the dump service. |
+| `nixbackup.pgDump.runMinutes` | positive int | `15` | Assumed run time for `nixbackup.backups` until measured. |
+| `nixbackup.pgDump.after` | list of string | `[ ]` | Extra `after=` units (merged with `zfs-mount.service`). |
+| `nixbackup.pgDump.receive.enable` | bool | `false` | Create the receiver system user and its restricted forced-command SSH key(s). |
+| `nixbackup.pgDump.receive.user` | string | `"pg-backup"` | System user owning the receiver door. |
+| `nixbackup.pgDump.receive.group` | string | `config.nixbackup.pgDump.receive.user` | Group owning the receiver door. |
+| `nixbackup.pgDump.receive.directory` | string | `config.nixbackup.pgDump.directory` | `DBS_BACKUP_DIR` and home directory of the receiver account. |
+| `nixbackup.pgDump.receive.from` | list of string | `[ ]` | SSH `from=` source address patterns; required non-empty when `receive.enable`. |
+| `nixbackup.pgDump.receive.authorizedKeys` | list of string | `[ ]` | SSH public keys allowed to run `cbkp pgdump receive`; required non-empty when `receive.enable`. |
+| `nixbackup.pgDump.databases` | attrs of positive int | `{ }` | Expected database name to max dump age in hours for `cbkp pgdump arrival`. |
+| `nixbackup.pgDump.arrival.runtimeDirectory` | string | `"${unitName}-arrival"` | Relative `RuntimeDirectory=` name under `/run` for arrival stamps. |
+| `nixbackup.pgDump.arrival.monitorTarget` | null or string | `null` | When non-null and `nixbackup.monitor` is enabled, registers `nixbackup.monitor.targets.<monitorTarget>`. |
+| `nixbackup.pgDump.arrival.maxAgeHours` | positive int | `26` | `maxAgeHours` of that stampfile monitor target. |
 
 ### `nixbackup.appReceiver` — `modules/app-receiver.nix`
 

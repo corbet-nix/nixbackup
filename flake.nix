@@ -102,6 +102,11 @@
         # ciphertext over SSH into offsiteBackup's spool receive door. Dual-evaluable
         # (systemd.units only), hence also a systemManagerModules export below.
         offsiteLuks = ./modules/offsite-luks.nix;
+
+        # nixbackup.pgDump: nightly logical PostgreSQL dumps from a local pod,
+        # optional forced-command SSH receiver, arrival proof, and monitor
+        # arrival stamps (cbkp pgdump home|receive|proof|arrival).
+        pgDump = ./modules/pg-dump.nix;
       };
 
       # One more module, system-manager only (see its own header for why no
@@ -3511,6 +3516,194 @@
                 echo "ok   - failing prepareKeyScript fails the unit before sealing"
 
                 echo "ok   - offsiteLuks: seal + pinned SSH push, three-case exit-code contract holds"
+                echo ok > $out
+              '';
+
+          # pgDump, by BEHAVIOUR: evaluates a full configuration (home dump,
+          # forced-command receiver, dataset guards, arrival proof, monitor
+          # stamps), checks fail-closed assertions, and executes each rendered
+          # wrapper script against stub cbkp and findmnt binaries.
+          pg-dump-behaviour =
+            let
+              stubCbkp = pkgs.writeShellScriptBin "cbkp" "exit 0";
+              exampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExampleEx";
+              validPgDump =
+                extra:
+                {
+                  nixbackup.monitor = {
+                    enable = true;
+                    pushUrl = "https://status.example.com/api";
+                  };
+                  nixbackup.pgDump = {
+                    enable = true;
+                    cbkpPackage = stubCbkp;
+                    unitName = "example-pg-dump";
+                    directory = "/nonexistent/pg-dir";
+                    dataset = "example-cold/dbs";
+                    pod = "pg-example-1";
+                    namespace = "dbs";
+                    kubeconfig = "/etc/example/kubeconfig";
+                    receive = {
+                      enable = true;
+                      user = "pg-backup";
+                      directory = "/nonexistent/pg-recv";
+                      from = [ "192.0.2.20" ];
+                      authorizedKeys = [ exampleKey ];
+                    };
+                    databases = {
+                      alpha = 26;
+                    };
+                    arrival = {
+                      runtimeDirectory = "example-pg-dump-arrival";
+                      monitorTarget = "example-pg-dumps";
+                      maxAgeHours = 26;
+                    };
+                  }
+                  // extra;
+                };
+              h = lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.pgDump
+                  bareStubs
+                  (validPgDump { })
+                ];
+              };
+              svc = h.config.systemd.services.example-pg-dump;
+              monSvc = h.config.systemd.services.nixbackup-monitor;
+              keyLine = lib.head h.config.users.users.pg-backup.openssh.authorizedKeys.keys;
+              receiveScript = lib.elemAt (lib.splitString "\"" keyLine) 3;
+              arrivalScript = lib.removePrefix "-" (lib.head monSvc.serviceConfig.ExecStartPre);
+              homeScript = svc.serviceConfig.ExecStart;
+              proofScript = h.config.nixbackup.backups.example-pg-dump.proof;
+              target = h.config.nixbackup.monitor.targets.example-pg-dumps;
+            in
+            assert lib.assertMsg
+              (builtins.seq (builtins.unsafeDiscardStringContext h.config.system.build.toplevel.drvPath) true)
+              "pgDump: valid configuration must evaluate toplevel.drvPath";
+            assert lib.assertMsg (
+              h.config.systemd.timers ? example-pg-dump
+              && !svc.restartIfChanged
+              && !svc.stopIfChanged
+              && h.config.nixbackup.backups ? example-pg-dump
+              && lib.hasPrefix "restrict,from=\"192.0.2.20\",command=\"" keyLine
+              && target.paths == [
+                "/nonexistent/pg-dir/stamp-complete"
+                "/run/example-pg-dump-arrival/current-dump-of-alpha"
+              ]
+              && target.maxAgeHours == 26
+              && monSvc.serviceConfig.RuntimeDirectory == [ "example-pg-dump-arrival" ]
+            ) "pgDump: timer, switch safety, backups registration, receiver key and monitor target must be wired";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.pgDump (validPgDump { cbkpPackage = null; }))
+              "pgDump: cbkpPackage = null must be refused";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.pgDump (
+              validPgDump {
+                receive = {
+                  enable = true;
+                  from = [ ];
+                  authorizedKeys = [ exampleKey ];
+                };
+              }
+            )) "pgDump: receive.enable with empty from must be refused";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.pgDump (
+              validPgDump {
+                receive = {
+                  enable = true;
+                  from = [ "192.0.2.20" ];
+                  authorizedKeys = [ ];
+                };
+              }
+            )) "pgDump: receive.enable with empty authorizedKeys must be refused";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.pgDump (validPgDump { dataset = "/leading-slash"; }))
+              "pgDump: leading / in dataset must be refused";
+            pkgs.runCommand "nixbackup-check-pg-dump-behaviour"
+              {
+                nativeBuildInputs = [
+                  pkgs.coreutils
+                  pkgs.gnused
+                  pkgs.gnugrep
+                ];
+              }
+              ''
+                set -euo pipefail
+                fail() { echo "FAIL - $*" >&2; exit 1; }
+                mkdir -p bin stamps
+                cat > bin/cbkp <<'STUB'
+                #!${pkgs.bash}/bin/bash
+                printf 'args=%s\nDBS_BACKUP_DIR=%s\nPGPOD=%s\nPGNS=%s\nKUBECONFIG=%s\nDUMP_LIST=%s\nDUMP_STAMPS=%s\n' \
+                  "$*" "''${DBS_BACKUP_DIR:-}" "''${PGPOD:-}" "''${PGNS:-}" "''${KUBECONFIG:-}" "''${DUMP_LIST:-}" "''${DUMP_STAMPS:-}" > "$CALL_LOG"
+                STUB
+                cat > bin/findmnt <<'STUB'
+                #!${pkgs.bash}/bin/bash
+                [ -n "''${MOCK_SOURCE:-}" ] || exit 1
+                printf '%s\n' "$MOCK_SOURCE"
+                STUB
+                cat > bin/install <<'STUB'
+                #!${pkgs.bash}/bin/bash
+                printf 'install %s\n' "$*" > "$INSTALL_LOG"
+                STUB
+                chmod +x bin/cbkp bin/findmnt bin/install
+
+                patch_script() {
+                  sed \
+                    -e "s|${stubCbkp}/bin/cbkp|$PWD/bin/cbkp|g" \
+                    -e "s|${pkgs.util-linux}/bin/findmnt|$PWD/bin/findmnt|g" \
+                    -e "s|/run/example-pg-dump-arrival|$PWD/stamps|g" \
+                    "$1" > "$2"
+                }
+                patch_script ${receiveScript} recv.sh
+                patch_script ${arrivalScript} arrival.sh
+                patch_script ${homeScript} home.sh
+                sed -i "s|^export PATH=.*|export PATH=$PWD/bin|" home.sh
+                patch_script ${proofScript} proof.sh
+
+                export CALL_LOG="$PWD/call.log" INSTALL_LOG="$PWD/install.log"
+
+                # 1. receive: wrong dataset exits 6 with REFUSED and never calls cbkp
+                rm -f "$CALL_LOG"
+                rc=0
+                MOCK_SOURCE="other/ds" bash recv.sh 2>err.log || rc=$?
+                [ "$rc" -eq 6 ] || fail "receive mismatch exited $rc, expected 6"
+                grep -q '^REFUSED:' err.log || fail "receive mismatch did not print REFUSED"
+                [ ! -e "$CALL_LOG" ] || fail "receive mismatch called cbkp"
+
+                # 2. receive: matching dataset calls cbkp pgdump receive with receive.directory
+                rm -f "$CALL_LOG"
+                MOCK_SOURCE="example-cold/dbs" bash recv.sh || fail "receive match failed"
+                grep -qx 'args=pgdump receive' "$CALL_LOG" || fail "receive did not invoke pgdump receive"
+                grep -qx 'DBS_BACKUP_DIR=/nonexistent/pg-recv' "$CALL_LOG" || fail "receive passed wrong DBS_BACKUP_DIR"
+
+                # 3. arrival: wrong dataset clears stamps and exits 0 without calling cbkp
+                rm -f "$CALL_LOG"
+                echo 1 > stamps/current-dump-of-alpha
+                MOCK_SOURCE="" bash arrival.sh 2>err.log || fail "arrival mismatch exited non-zero"
+                [ ! -e stamps/current-dump-of-alpha ] || fail "arrival mismatch left stale stamp"
+                [ ! -e "$CALL_LOG" ] || fail "arrival mismatch called cbkp"
+
+                # 4. arrival: matching dataset calls cbkp pgdump arrival with expected env
+                rm -f "$CALL_LOG"
+                MOCK_SOURCE="example-cold/dbs" bash arrival.sh || fail "arrival match failed"
+                grep -qx 'args=pgdump arrival' "$CALL_LOG" || fail "arrival did not invoke pgdump arrival"
+                grep -qx 'DBS_BACKUP_DIR=/nonexistent/pg-dir' "$CALL_LOG" || fail "arrival passed wrong DBS_BACKUP_DIR"
+                grep -qx "DUMP_STAMPS=$PWD/stamps" "$CALL_LOG" || fail "arrival passed wrong DUMP_STAMPS"
+                grep -q '^DUMP_LIST=/nix/store/' "$CALL_LOG" || fail "arrival did not pass DUMP_LIST"
+
+                # 5. home: sets ownership on current/ and invokes cbkp pgdump home
+                rm -f "$CALL_LOG" "$INSTALL_LOG"
+                bash home.sh || fail "home failed"
+                grep -qx 'install -d -o pg-backup -g pg-backup -m 0700 /nonexistent/pg-dir/current' "$INSTALL_LOG" || fail "home did not chown current/"
+                grep -qx 'args=pgdump home' "$CALL_LOG" || fail "home did not invoke pgdump home"
+                grep -qx 'DBS_BACKUP_DIR=/nonexistent/pg-dir' "$CALL_LOG" || fail "home passed wrong DBS_BACKUP_DIR"
+                grep -qx 'PGPOD=pg-example-1' "$CALL_LOG" || fail "home passed wrong PGPOD"
+                grep -qx 'PGNS=dbs' "$CALL_LOG" || fail "home passed wrong PGNS"
+                grep -qx 'KUBECONFIG=/etc/example/kubeconfig' "$CALL_LOG" || fail "home passed wrong KUBECONFIG"
+
+                # 6. proof: invokes cbkp pgdump proof <start>
+                rm -f "$CALL_LOG"
+                bash proof.sh 123456 || fail "proof failed"
+                grep -qx 'args=pgdump proof 123456' "$CALL_LOG" || fail "proof did not invoke pgdump proof 123456"
+                grep -qx 'DBS_BACKUP_DIR=/nonexistent/pg-dir' "$CALL_LOG" || fail "proof passed wrong DBS_BACKUP_DIR"
+
                 echo ok > $out
               '';
         }
