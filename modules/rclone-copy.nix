@@ -32,7 +32,8 @@
 # PRIORITY. The verification processes (cryptcheck, check --download) run at idle CPU and IO priority (nice 19, SCHED_IDLE, IO class idle),
 # like nixbackup's other verifiers; the copies (cache and download) run at the unit's normal priority.
 #
-# FAILS LOUD. The run fails, and writes `<stateDir>/failed` (a bare epoch) instead of `<stateDir>/verified`, when:
+# FAILS LOUD. The run fails, and writes `<stateDir>/failed` (the epoch; after a refused seed step a second line with
+# the reason) instead of `<stateDir>/verified`, when:
 #   - `destination` is not a mount point (requireMountpoint): a dataset that failed to mount is never written through;
 #   - rclone reports any error in the copy or the proof (rclone's exit code), or a file that arrived differs from its object;
 #   - a name in the bucket cannot be decrypted (crypt `strict_names`: a wrong password or a foreign object is an error, never a
@@ -277,13 +278,17 @@ let
     pkgs.writeShellScript "${unitOf name}-seed" ''
       set -u
       export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
-      ${cbkp}/bin/cbkp rclone-seed ${esc j.vfsCache} ${esc j.destination} ${esc "${j.destination}/${stageName}"} \
+      said=$(${cbkp}/bin/cbkp rclone-seed ${esc j.vfsCache} ${esc j.destination} ${esc "${j.destination}/${stageName}"} \
         "$STATE_DIRECTORY/seed-list" ${esc j.user} ${esc j.group} ${
           esc (if j.vfsCacheRemote == null then "" else j.vfsCacheRemote)
-        } || {
-        date +%s > "$STATE_DIRECTORY/failed" && chown ${esc "${j.user}:${j.group}"} "$STATE_DIRECTORY/failed"
+        } 2>&1)
+      rc=$?
+      printf '%s\n' "$said"
+      if [ "$rc" != 0 ]; then
+        # the second line is the reason: nixbackup.monitor reports it at its next run instead of waiting for the age limit
+        { date +%s; printf '%s\n' "''${said##*$'\n'}"; } > "$STATE_DIRECTORY/failed" && chown ${esc "${j.user}:${j.group}"} "$STATE_DIRECTORY/failed"
         exit 1
-      }
+      fi
     '';
 
   script =

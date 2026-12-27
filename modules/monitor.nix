@@ -171,7 +171,9 @@ let
                              NEVER `-r` + `tail -1`: that is a MAX, and lets
                              one fresh child keep a whole dead subtree green.
             stampfile      — a file holding a bare epoch, written only on
-                             verified success by the job itself.
+                             verified success by the job itself. Where the file is
+                             called `verified` and a `failed` beside it holds a second
+                             line, the row fails at once and reports that line.
             zfs-dynamic    — enumerates replication plans from ZFS
                              user-properties at RUNTIME (`enabledProperty` +
                              `destinationProperty`, scanned under
@@ -713,6 +715,14 @@ in
                       pending="$pending $(basename "$f")"; continue
                     fi
                   ''}
+                  # a `failed` beside `verified` that carries a reason (a second line) is a failure now, whatever the age
+                  case "$f" in
+                    */verified)
+                      why=""
+                      if [ -r "''${f%/*}/failed" ]; then { read -r _ && IFS= read -r why; } < "''${f%/*}/failed" || true; fi
+                      if [ -n "$why" ]; then fail="$fail failed: $why"; continue; fi
+                      ;;
+                  esac
                   if [ ! -r "$f" ]; then fail="$fail $(basename "$f")(missing)"; continue; fi
                   e=$(tr -dc '0-9' < "$f")
                   if [ -z "$e" ]; then fail="$fail $(basename "$f")(empty)"; continue; fi

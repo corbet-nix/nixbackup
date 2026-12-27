@@ -614,8 +614,8 @@
                 echo "ok   - a complete, uploaded cache item is taken after its proof and not downloaded; dirty, partial and corrupted items are downloaded"
 
                 # 1b. without vfsCacheRemote, a cache holding two remote directories gives nothing (never a guess)
-                grep -q " media || {" seed.sh || fail "the seed step does not pass the remote name"
-                sed "s#$PWD/copy#$PWD/copy-unnamed#g; s# media || {# \"\" || {#" seed.sh > seed-unnamed.sh; mkdir copy-unnamed
+                grep -q " media 2>&1)" seed.sh || fail "the seed step does not pass the remote name"
+                sed "s#$PWD/copy#$PWD/copy-unnamed#g; s# media 2>\&1)# \"\" 2>\&1)#" seed.sh > seed-unnamed.sh; mkdir copy-unnamed
                 env -i HOME="$PWD" STATE_DIRECTORY="$PWD/state" ${pkgs.bash}/bin/bash seed-unnamed.sh > seed.log 2>&1 || { cat seed.log >&2; fail "the unnamed seed step failed"; }
                 grep -q 'not exactly one, and no remote is named; nothing staged' seed.log || { cat seed.log >&2; fail "an unnamed cache with two remote directories was read"; }
                 rm -r copy-unnamed
@@ -640,6 +640,7 @@
                 grep -q 'not ours\|no run of this job staged' seed.log || { cat seed.log >&2; fail "the refusal does not name the reason"; }
                 [ "$(cat copy/.nixbackup-seed/x/keep.txt)" = mine ] || fail "a file in the staging directory was deleted"
                 [ -s state/failed ] && cmp -s before state/verified || fail "the refused run did not write failed or moved verified"
+                sed -n 2p state/failed | grep -q 'no run of this job staged' || { cat state/failed >&2; fail "failed does not carry the reason"; }
                 rm -r copy/.nixbackup-seed; rm -f state/failed
                 echo "ok   - a staging directory the job did not fill fails the run and loses nothing"
 
@@ -1642,6 +1643,11 @@
                         runtimeDefaultSeconds = 300;
                         pendingSince = "/tmp/nbp-registered";
                       };
+                      targets.proof-k = {
+                        kind = "stampfile";
+                        maxAgeHours = 24;
+                        paths = [ "/tmp/nbp-job/verified" ];
+                      };
                     };
                   }
                 ];
@@ -1683,6 +1689,11 @@
                 row | grep -q 'proof-j.*success=false' || { echo "FAIL — 24 h 2 min exceeds 24 h + the measured 60 s"; cat push.log; exit 1; }
                 grep -qx 'Authorization: Bearer nbp-secret-token' stdin.log || { echo "FAIL — the token did not reach curl over stdin"; cat stdin.log; exit 1; }
                 if grep -q nbp-secret-token push.log; then echo "FAIL — the token is an argument of curl"; cat push.log; exit 1; fi
+                mkdir -p /tmp/nbp-job; date +%s > /tmp/nbp-job/verified; date +%s > /tmp/nbp-job/failed
+                row | grep -q 'proof-k.*success=true' || { echo "FAIL — a failed stamp without a reason must not change the row"; cat push.log; exit 1; }
+                printf '1\nseed: left over, refusing\n' > /tmp/nbp-job/failed
+                row | grep -q 'proof-k.*success=false.*left%20over' || { echo "FAIL — a failure with a reason is not red at once, with the reason"; cat push.log; exit 1; }
+                rm -r /tmp/nbp-job
                 echo "pending within the first limit, red after it; the limit is the period plus the measured run" > $out
               '';
 
