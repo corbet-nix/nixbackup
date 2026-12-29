@@ -65,6 +65,10 @@
         # remote before anything replaces the destination -- the small state of a box with no snapshot-capable file system.
         filesPull = ./modules/files-pull.nix;
 
+        # nixbackup.treePull: copy a whole FOLDER of a remote host home on a schedule (rsync over ssh, this host reads, the remote holds no
+        # way in), with the SQLite databases Litestream copies as they change put together and checked: the data of an app elsewhere.
+        treePull = ./modules/tree-pull.nix;
+
         # nixbackup.rcloneCopy: a readable copy of an S3 bucket (decrypted when it was written through rclone crypt) on a local
         # file system: only ever adds or updates, proves the copy complete against the bucket, and writes a verdict stamp.
         rcloneCopy = ./modules/rclone-copy.nix;
@@ -326,6 +330,76 @@
               };
             }) "filesPull: a path with .. must be refused";
             pkgs.writeText "nixbackup-files-pull-verifies" "ok";
+
+          # treePull, by BEHAVIOUR: the rendered job script runs with an ssh that starts the remote's command here. It must bring files and
+          # databases, follow a change and a deletion, and fail with the copy left as it was when the source is an empty folder, when a replica
+          # cannot be put together and when Litestream stopped long before the database changed; the arrival proof must see a missing file.
+          tree-pull-behaviour =
+            let
+              ssh = pkgs.writeShellScript "ssh-here" ''
+                while [ "''${1#-}" != "$1" ]; do shift 2; done # the options, each with its value
+                shift                                         # the host
+                exec ${pkgs.bash}/bin/bash -c "$*"
+              '';
+              with_ = job: {
+                system = "x86_64-linux";
+                modules = [ self.nixosModules.treePull bareStubs { nixbackup.treePull.jobs.app = job; } ];
+              };
+              job = {
+                remote = "root@app.example";
+                sshOptions = [ "-o" "HostKeyAlias=app" ];
+                root = "/nonexistent/source";
+                must = [ "config.php" "litestream/app.db" ];
+                databases."app.db" = { replica = "litestream/app.db"; live = "/nonexistent/live/app.db"; };
+                destination = "/nonexistent/copy";
+                ssh = "${ssh}";
+              };
+              h = lib.nixosSystem (with_ job);
+              refused = change: buildFailsWith self.nixosModules.treePull { nixbackup.treePull.jobs.app = job // change; };
+            in
+            assert lib.assertMsg (h.config.systemd.timers ? nixbackup-tree-pull-app) "treePull: no timer for the job";
+            assert lib.assertMsg (refused { must = [ "../etc/shadow" ]; }) "treePull: a path with .. must be refused";
+            assert lib.assertMsg (refused { sshOptions = [ "-o" "ProxyCommand=nc a b" ]; }) "treePull: an ssh option with a space must be refused";
+            pkgs.runCommand "nixbackup-check-tree-pull-behaviour"
+              {
+                nativeBuildInputs = [ pkgs.rsync pkgs.litestream pkgs.sqlite pkgs.gnused ];
+                job = "${h.config.systemd.services.nixbackup-tree-pull-app.serviceConfig.ExecStart}";
+                proof = "${h.config.nixbackup.backups.tree-pull-app.proof}";
+              }
+              ''
+                fail() { cat job.log >&2; echo "FAIL - $*" >&2; exit 1; }
+                for f in job proof; do sed "s|/nonexistent|$PWD|g" "''${!f}" > $f.sh; done
+                run() { bash job.sh > job.log 2>&1; }
+                rows() { sqlite3 copy/databases/app.db 'SELECT count(*) FROM t'; }
+                mkdir -p source/pictures live copy
+                echo '<?php' > source/config.php; echo one > source/pictures/a.jpg; echo two > "source/pictures/b c.jpg"
+                sqlite3 live/app.db "PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES (1), (2);" > /dev/null
+                printf 'dbs:\n  - path: %s\n    replica:\n      type: file\n      path: %s\n' "$PWD/live/app.db" "$PWD/source/litestream/app.db" > litestream.yml
+                follow() { litestream replicate -config litestream.yml -exec "$1" > litestream.log 2>&1 || { cat litestream.log >&2; exit 1; }; }
+                follow "sleep 3"
+
+                start=$(date +%s); run || fail "the first run"
+                diff -r --exclude=litestream source copy/files || fail "the files differ"
+                [ ! -e copy/files/litestream/app.db ] && [ "$(rows)" = 2 ] || fail "the database is not whole, or its replica was copied as files"
+                bash proof.sh "$start" || fail "the proof refuses a good copy"
+                ! bash proof.sh $((start + 3600)) 2> /dev/null || fail "the proof accepts the list of an earlier run"
+
+                rm source/pictures/a.jpg; echo three > source/pictures/d.jpg; sqlite3 live/app.db "INSERT INTO t VALUES (3)"; follow "sleep 3"
+                run || fail "the second run"
+                diff -r --exclude=litestream source copy/files && [ "$(rows)" = 3 ] || fail "a change or a deletion did not arrive"
+
+                mv copy/files/config.php kept; ! bash proof.sh "$start" 2> /dev/null || fail "the proof does not see a missing file"; mv kept copy/files/config.php
+
+                mv source full; mkdir source; ! run || fail "an empty source was taken"
+                [ -e copy/files/pictures/d.jpg ] && [ "$(rows)" = 3 ] || fail "an empty source emptied the copy"; rmdir source; mv full source
+
+                touch -d '+2 days' live/app.db; ! run || fail "a replica that stopped long ago was taken"; grep -q "has stopped" job.log || fail "it failed for another reason"
+                touch live/app.db
+
+                cp -r source/litestream whole; find source/litestream -type f -exec truncate -s 20 {} +
+                ! run || fail "a broken replica was taken"; [ "$(rows)" = 3 ] || fail "a broken replica replaced the good copy"
+                touch $out
+              '';
 
           # rcloneCopy, by BEHAVIOUR: the rendered job script runs against a real S3 endpoint (`rclone serve s3` on loopback, no
           # network) that serves a bucket written through rclone crypt. It must copy and decrypt everything; keep a file the bucket

@@ -18,7 +18,7 @@ takes this one as an input; its only flake input is `nixpkgs`. See
 
 | output | contents |
 |---|---|
-| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `pgDump`, `backups` |
+| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `treePull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `pgDump`, `backups` |
 | `systemManagerModules` | `snapperBackup` (system-manager only; no `nixosModules` export), `offsiteLuks` (also a `nixosModules` export) |
 | `lib` | `tree`, `appBackups`, `appBackupImage`, `appBackupCoverage` |
 | `checks` | the checks listed under [Checks and tests](#checks-and-tests), for `x86_64-linux` and `aarch64-linux` |
@@ -197,6 +197,31 @@ Each `nixbackup.filesPull.jobs.<name>`:
 | `...paths` | non-empty list of string | required (no default) | Relative files below `root`; absolute paths and `..` are rejected by an assertion. |
 | `...destination` | string | required (no default) | Local directory receiving the files; it must already exist. |
 | `...schedule` | string | `"weekly"` | systemd `OnCalendar=` of the pull (`Persistent = true`). |
+
+### `nixbackup.treePull` — `modules/tree-pull.nix`
+
+Copies a whole folder from a remote home with rsync over SSH, for the data of an
+app on a machine that must not reach this host. SQLite databases that Litestream
+copies as they change arrive as ordinary files: each run puts them together from
+the replica, checks them with SQLite and only then replaces the last copy, so
+every run is a restore proof. An empty source (a volume that is not mounted)
+fails the run and leaves the copy as it was. The remote needs rsync, nothing
+else. Active when at least one job is declared.
+
+Each `nixbackup.treePull.jobs.<name>` becomes `nixbackup-tree-pull-<name>.service`
+and its timer; the destination gets `files/` and `databases/`:
+
+| option | type | default | purpose |
+|---|---|---|---|
+| `...remote`, `...sshOptions`, `...schedule` | | | As in `filesPull` (`schedule` defaults to `"daily"`; no `sshOptions` entry may contain a space). |
+| `...rsyncPath` | string | `"rsync"` | The rsync program on the remote. |
+| `...root` | string | required (no default) | The remote folder (absolute). |
+| `...must` | non-empty list of string | required (no default) | Paths below `root` that always exist; without them the run fails before it touches the copy. |
+| `...exclude` | list of string | `[ ]` | rsync exclude patterns: what the app makes again by itself. |
+| `...databases.<file name>.replica` | string | required (no default) | The replica folder below `root`; it is left out of `files/`. |
+| `...databases.<file name>.live` | null or string | `null` | The database itself on the remote; with it the run fails when the database changed more than a day after its replica (Litestream has stopped). |
+| `...destination` | string | required (no default) | Local directory; it must already exist. |
+| `...runMinutes` | positive int | `5` | Assumed run time until one has been measured. |
 
 ### `nixbackup.rcloneCopy` — `modules/rclone-copy.nix`
 
@@ -533,7 +558,8 @@ longest of the last 14 passes, kept by the proof unit; `runMinutes` only until t
 first pass). A new registration is pending, not red, until one limit has passed
 since it became active. Registered by the modules themselves: `zvolPush` (the
 round's snapshot on the receiver), `filesPull` (the destination against the sums
-the run verified), `rcloneCopy` (this run's verdict and the copy's counts),
+the run verified), `treePull` (the files the run counted and the sums of its
+databases), `rcloneCopy` (this run's verdict and the copy's counts),
 `mailExport` (this run's stamp and every account's copy), `appReceiver` (every set
 that arrived before the run has a `verified` verdict; new option `arrivalSchedule`,
 the senders' schedule that bounds it) and `btrbkPull` (a completed receive of this
@@ -732,6 +758,18 @@ nixbackup.filesPull.jobs.box = {
 };
 ```
 
+A `treePull` job of an app with uploads and one SQLite database:
+
+```nix
+nixbackup.treePull.jobs.recipes = {
+  remote = "root@192.0.2.10";
+  root = "/data/recipes";
+  must = [ "config.php" "litestream/recipes.db" ];
+  databases."recipes.db" = { replica = "litestream/recipes.db"; live = "/data/recipes-db/recipes.db"; };
+  destination = "/tank/backups/files/recipes";
+};
+```
+
 An `rcloneCopy` job of a crypt bucket, watched by the monitor:
 
 ```nix
@@ -820,6 +858,7 @@ modules and execute it against mocks. The complete set:
 |---|---|
 | `tree-rule` | `lib.tree.mirror` and `lib.tree.copy` derive the expected paths, `masterPath` refuses a pool, and `violations` returns exactly the expected list for a fixture catalog. |
 | `files-pull-verifies` | A `filesPull` job builds a timer; its script compares remote `sha256sum` output with the copy, pins `StrictHostKeyChecking=yes`, uses `set -euo pipefail`, and a `..` path fails the build. |
+| `tree-pull-behaviour` | Executes a rendered `treePull` job against a local folder and a real Litestream replica: files and database arrive, a change and a deletion follow, the arrival proof sees a missing file; an empty source, a broken replica and a replica that stopped long before the database changed each fail the run and leave the copy as it was. A `..` path and an ssh option with a space fail the build. |
 | `rclone-copy-behaviour` | Executes a rendered `rcloneCopy` job script against `rclone serve s3` on loopback, serving a bucket written through rclone crypt: the first run copies and decrypts every file, proves each against its object and writes `verified`; a file the bucket deleted stays, a changed file is updated and a new file arrives, each proven; a file left unproven by a failed run is proven by the next run, and a copy that differs from its object (same size and modification time, other bytes) fails the run and stays unproven; objects served without MD5 are downloaded again and compared byte by byte; no clean run logs an `ERROR`; a wrong key, a wrong crypt password, an object whose name does not decrypt, and an empty bucket over a non-empty copy each fail the run for that reason, write `failed` and leave `verified` unchanged; an empty bucket into an empty copy passes. The rclone configuration never outlives a run. |
 | `rclone-copy-cache-seed` | Runs the seed step and the job of a `vfsCache` job against `rclone serve s3` and a VFS cache laid out as rclone writes it. A complete, uploaded item is proven and taken without a download. Dirty, partial and corrupted items are downloaded; the corrupted one is staged, fails `cryptcheck` and is dropped. Only the named remote directory of the cache is read; unnamed, a cache of several remotes gives nothing. A second run takes nothing. Against a server that sends no MD5, nothing is taken. A staging directory holding foreign files fails the run and loses nothing. The leftovers of an interrupted run are cleared. |
 | `modules-evaluate` | All `nixosModules` plus `modules/snapper-backup.nix` evaluate together on `examples/host/configuration.nix`. |
