@@ -356,8 +356,11 @@
               };
               h = lib.nixosSystem (with_ job);
               refused = change: buildFailsWith self.nixosModules.treePull { nixbackup.treePull.jobs.app = job // change; };
+              scriptOf = j: (lib.nixosSystem (with_ j)).config.systemd.services.nixbackup-tree-pull-app.serviceConfig.ExecStart.text;
             in
             assert lib.assertMsg (h.config.systemd.timers ? nixbackup-tree-pull-app) "treePull: no timer for the job";
+            # only the flag is looked at: Nix's sandbox refuses to set an attribute, so a copy that carries one cannot run here
+            assert lib.assertMsg (lib.hasInfix "rsync -rlptgoDX " (scriptOf (job // { xattrs = true; })) && lib.hasInfix "rsync -rlptgoD " (scriptOf job)) "treePull: xattrs must add -X, and only then";
             assert lib.assertMsg (refused { must = [ "../etc/shadow" ]; }) "treePull: a path with .. must be refused";
             assert lib.assertMsg (refused { sshOptions = [ "-o" "ProxyCommand=nc a b" ]; }) "treePull: an ssh option with a space must be refused";
             pkgs.runCommand "nixbackup-check-tree-pull-behaviour"

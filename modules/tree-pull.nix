@@ -76,6 +76,11 @@ let
         example = [ "/cache" ];
         description = "rsync exclude patterns: what an app makes again by itself.";
       };
+      xattrs = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Copy the files' extended attributes too, for an app that keeps its facts there (OpenCloud: the id, the parent and the owner of every file). A FreeBSD remote's `user` attributes arrive as `user.<name>`, the way Linux names them, and go back the same way with rsync -X. The destination's file system must hold them.";
+      };
       databases = lib.mkOption {
         type = lib.types.attrsOf database;
         default = { };
@@ -118,7 +123,7 @@ let
     dest=${esc j.destination}
     [ -d "$dest" ] || { say "the destination $dest does not exist"; exit 1; }
     ssh_() { ${lib.escapeShellArgs (sshWords j)} ${esc j.remote} "$@"; }
-    pull() { rsync -rlptgoD --numeric-ids --delete-delay --rsync-path=${esc j.rsyncPath} -e ${esc (lib.concatStringsSep " " (sshWords j))} "$@"; }
+    pull() { rsync -rlptgoD${lib.optionalString j.xattrs "X"} --numeric-ids --delete-delay --rsync-path=${esc j.rsyncPath} -e ${esc (lib.concatStringsSep " " (sshWords j))} "$@"; }
 
     # 1. the source is there
     ssh_ ${esc (lib.concatMapStringsSep " && " (p: "test -e ${esc "${j.root}/${p}"}") j.must)} \

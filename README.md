@@ -218,6 +218,7 @@ and its timer; the destination gets `files/` and `databases/`:
 | `...root` | string | required (no default) | The remote folder (absolute). |
 | `...must` | non-empty list of string | required (no default) | Paths below `root` that always exist; without them the run fails before it touches the copy. |
 | `...exclude` | list of string | `[ ]` | rsync exclude patterns: what the app makes again by itself. |
+| `...xattrs` | bool | `false` | Copy extended attributes too, for an app that keeps its facts there; from FreeBSD they arrive as `user.<name>`. |
 | `...databases.<file name>.replica` | string | required (no default) | The replica folder below `root`; it is left out of `files/`. |
 | `...databases.<file name>.live` | null or string | `null` | The database itself on the remote; with it the run fails when the database changed more than a day after its replica (Litestream has stopped). |
 | `...destination` | string | required (no default) | Local directory; it must already exist. |
