@@ -18,7 +18,7 @@ takes this one as an input; its only flake input is `nixpkgs`. See
 
 | output | contents |
 |---|---|
-| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `treePull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `pgDump`, `backups` |
+| `nixosModules` | `destinations`, `autobootstrap`, `monitor`, `btrbkPush`, `localSnapshots`, `btrbkPull`, `filesPull`, `treePull`, `rcloneCopy`, `appReceiver`, `zvolPush`, `mailExport`, `s3Pull`, `offsiteBackup`, `offsiteLuks`, `pgDump`, `openCopy`, `backups` |
 | `systemManagerModules` | `snapperBackup` (system-manager only; no `nixosModules` export), `offsiteLuks` (also a `nixosModules` export) |
 | `lib` | `tree`, `appBackups`, `appBackupImage`, `appBackupCoverage` |
 | `checks` | the checks listed under [Checks and tests](#checks-and-tests), for `x86_64-linux` and `aarch64-linux` |
@@ -514,6 +514,27 @@ account, optional ZFS dataset checks (`findmnt`), and monitor integration from v
 | `nixbackup.pgDump.arrival.monitorTarget` | null or string | `null` | When non-null and `nixbackup.monitor` is enabled, registers `nixbackup.monitor.targets.<monitorTarget>`. |
 | `nixbackup.pgDump.arrival.maxAgeHours` | positive int | `26` | `maxAgeHours` of that stampfile monitor target. |
 
+### `nixbackup.openCopy` — `modules/open-copy.nix`
+
+On a schedule, every Git clone below `source` that holds something locked with cflk
+is copied as it lies open on this machine's disk (`cbkp open-copy copy`, which uses
+rsync alone), and the arrival proof compares the copy with the clones
+(`cbkp open-copy check`). Everywhere else those files are locked, and every locked
+copy was written by one program; this is the copy that does not depend on it. The
+unit writes into `destination` and nowhere else, and has no network. The copy is the
+present state; its history is the snapshots of the dataset it lies on.
+
+| option | type | default | purpose |
+|---|---|---|---|
+| `nixbackup.openCopy.enable` | bool | `false` | Enable `nixbackup-open-copy.service`, its timer and its proof. |
+| `nixbackup.openCopy.cbkpPackage` | null or package | `null` | Package providing `bin/cbkp` (`open-copy`, from 0.1.5 on); required when enabled. |
+| `nixbackup.openCopy.source` | string | required (no default) | Where the clones lie, at `<a>/<b>` or `<a>/<b>/<c>` below it (absolute). |
+| `nixbackup.openCopy.destination` | string | required (no default) | Local directory that receives them at the same places (absolute); it must already exist. |
+| `nixbackup.openCopy.schedule` | string | `"daily"` | systemd `OnCalendar=` of the copy (`Persistent = true`). |
+| `nixbackup.openCopy.runMinutes` | positive int | `5` | Assumed run time for the proof's limit until measured. |
+
+Getting a file back takes `cp` and nothing else, from the copy or from a snapshot of it.
+
 ### `nixbackup.appReceiver` — `modules/app-receiver.nix`
 
 The receiver side of `lib.appBackups`: datasets for bucket and file copies,
@@ -561,6 +582,7 @@ since it became active. Registered by the modules themselves: `zvolPush` (the
 round's snapshot on the receiver), `filesPull` (the destination against the sums
 the run verified), `treePull` (the files the run counted and the sums of its
 databases), `rcloneCopy` (this run's verdict and the copy's counts),
+`openCopy` (the copy against the clones, file by file),
 `mailExport` (this run's stamp and every account's copy), `appReceiver` (every set
 that arrived before the run has a `verified` verdict; new option `arrivalSchedule`,
 the senders' schedule that bounds it) and `btrbkPull` (a completed receive of this
@@ -861,6 +883,7 @@ modules and execute it against mocks. The complete set:
 | `files-pull-verifies` | A `filesPull` job builds a timer; its script compares remote `sha256sum` output with the copy, pins `StrictHostKeyChecking=yes`, uses `set -euo pipefail`, and a `..` path fails the build. |
 | `tree-pull-behaviour` | Executes a rendered `treePull` job against a local folder and a real Litestream replica: files and database arrive, a change and a deletion follow, the arrival proof sees a missing file; an empty source, a broken replica and a replica that stopped long before the database changed each fail the run and leave the copy as it was. A `..` path and an ssh option with a space fail the build. |
 | `rclone-copy-behaviour` | Executes a rendered `rcloneCopy` job script against `rclone serve s3` on loopback, serving a bucket written through rclone crypt: the first run copies and decrypts every file, proves each against its object and writes `verified`; a file the bucket deleted stays, a changed file is updated and a new file arrives, each proven; a file left unproven by a failed run is proven by the next run, and a copy that differs from its object (same size and modification time, other bytes) fails the run and stays unproven; objects served without MD5 are downloaded again and compared byte by byte; no clean run logs an `ERROR`; a wrong key, a wrong crypt password, an object whose name does not decrypt, and an empty bucket over a non-empty copy each fail the run for that reason, write `failed` and leave `verified` unchanged; an empty bucket into an empty copy passes. The rclone configuration never outlives a run. |
+| `open-copy-behaviour` | Runs the rendered `openCopy` scripts with the pinned `cbkp`: a clone with something locked is copied, one without is not, the proof holds right after the copy and fails once a file is missing from it; a missing `cbkpPackage` and a relative path fail the build. |
 | `rclone-copy-cache-seed` | Runs the seed step and the job of a `vfsCache` job against `rclone serve s3` and a VFS cache laid out as rclone writes it. A complete, uploaded item is proven and taken without a download. Dirty, partial and corrupted items are downloaded; the corrupted one is staged, fails `cryptcheck` and is dropped. Only the named remote directory of the cache is read; unnamed, a cache of several remotes gives nothing. A second run takes nothing. Against a server that sends no MD5, nothing is taken. A staging directory holding foreign files fails the run and loses nothing. The leftovers of an interrupted run are cleared. |
 | `modules-evaluate` | All `nixosModules` plus `modules/snapper-backup.nix` evaluate together on `examples/host/configuration.nix`. |
 | `interval-timers-rearm-after-activation` | The monitor, destinations and autobootstrap timers seed `OnActiveSec`, use `OnUnitActiveSec`, and carry no `OnBootSec` or `Persistent`. |

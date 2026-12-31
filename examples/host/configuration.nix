@@ -312,6 +312,15 @@ in
     };
   };
 
+  # The Git clones with something locked (cflk), copied every night as they lie open on this host's disk.
+  nixbackup.openCopy = {
+    enable = true;
+    cbkpPackage = fakeCbkp;
+    source = "/srv/clones";
+    destination = "/tank/backups/files/example/srv/clones";
+    schedule = "02:00";
+  };
+
   # Nightly logical PostgreSQL dumps with forced-command receiver, arrival proof
   # and monitor arrival stamps: placeholder values only.
   nixbackup.pgDump = {

@@ -1,8 +1,8 @@
 {
   "cbkp": {
-    "version": "0.1.4",
-    "url": "https://git.corbet.ch/api/packages/corbet-infra/generic/cbkp/0.1.4/cbkp-v0.1.4-x86_64-unknown-linux-musl",
-    "sha256": "e44972fb07f6943380d3f71bf305a159b0360e97542fb9db12ac58b9d1c90b00",
+    "version": "0.1.5",
+    "url": "https://git.corbet.ch/api/packages/corbet-infra/generic/cbkp/0.1.5/cbkp-v0.1.5-x86_64-unknown-linux-musl",
+    "sha256": "5db53de0295efae2e6222f950165cd4fdbd745801dfca9df277a58aa78e3fc0e",
     "releases": "corbet-infra/chqb"
   }
 }

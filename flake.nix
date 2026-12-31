@@ -111,6 +111,10 @@
         # optional forced-command SSH receiver, arrival proof, and monitor
         # arrival stamps (cbkp pgdump home|receive|proof|arrival).
         pgDump = ./modules/pg-dump.nix;
+
+        # nixbackup.openCopy: the Git clones that hold something locked with cflk, copied on a schedule as they lie open on this
+        # machine's disk, and proven (cbkp open-copy copy|check).
+        openCopy = ./modules/open-copy.nix;
       };
 
       # One more module, system-manager only (see its own header for why no
@@ -3620,6 +3624,61 @@
                 echo "ok   - offsiteLuks: seal + pinned SSH push, three-case exit-code contract holds"
                 echo ok > $out
               '';
+
+          # openCopy, by BEHAVIOUR: the rendered scripts run here with the pinned cbkp itself (so a pin that does not know the command turns
+          # this red) over one clone with something locked and one without. The proof must see a file that is missing in the copy.
+          open-copy-behaviour =
+            let
+              valid = extra: {
+                nixbackup.openCopy = {
+                  enable = true;
+                  cbkpPackage = import ./pkgs/cbkp.nix { inherit pkgs; };
+                  source = "/srv/clones";
+                  destination = "/tank/copy";
+                  schedule = "02:00";
+                }
+                // extra;
+              };
+              h = lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.openCopy
+                  bareStubs
+                  (valid { })
+                ];
+              };
+              svc = h.config.systemd.services.nixbackup-open-copy.serviceConfig;
+              job = h.config.nixbackup.backups.open-copy;
+            in
+            assert lib.assertMsg (
+              h.config.systemd.timers.nixbackup-open-copy.timerConfig.OnCalendar == "02:00"
+              && job.unit == "nixbackup-open-copy"
+            ) "openCopy: the timer and the arrival proof must be wired";
+            assert lib.assertMsg (
+              svc.ProtectSystem == "strict" && svc.ReadWritePaths == [ "/tank/copy" ]
+            ) "openCopy: the unit writes into the copy and nowhere else";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.openCopy (valid { cbkpPackage = null; }))
+              "openCopy: cbkpPackage = null must be refused";
+            assert lib.assertMsg (buildFailsWith self.nixosModules.openCopy (valid { destination = "tank/copy"; }))
+              "openCopy: a relative path must be refused";
+            pkgs.runCommand "nixbackup-check-open-copy-behaviour" { } ''
+              here() { sed -e "s|/srv/clones|$PWD/clones|g" -e "s|/tank/copy|$PWD/copy|g" "$1" > "$2"; }
+              here ${svc.ExecStart} copy.sh
+              here ${job.proof} proof.sh
+              fail() { echo "FAIL - $*" >&2; exit 1; }
+              mkdir -p clones/office/locked/.git/cflk clones/office/locked/works clones/office/plain/.git copy
+              echo "as it lies open" > clones/office/locked/works/letter.txt
+              echo "nothing locked" > clones/office/plain/plain.txt
+              later=$(( $(date +%s) + 86400 )) # nothing has changed since then: whatever is not the same is a failure
+
+              bash copy.sh || fail "the copy failed"
+              cmp clones/office/locked/works/letter.txt copy/office/locked/works/letter.txt || fail "the letter is not in the copy"
+              [ ! -e copy/office/plain ] || fail "a clone with nothing locked was copied"
+              bash proof.sh "$later" || fail "the proof does not hold right after the copy"
+              rm copy/office/locked/works/letter.txt
+              if bash proof.sh "$later"; then fail "the proof does not see that a file is missing"; fi
+              touch $out
+            '';
 
           # pgDump, by BEHAVIOUR: evaluates a full configuration (home dump,
           # forced-command receiver, dataset guards, arrival proof, monitor
