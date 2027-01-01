@@ -34,7 +34,7 @@ let
         default = null;
         example = "/data/app/app.db";
         description = ''
-          The database itself on the remote (absolute). With it the run fails when the database (or its -wal file) changed more than a day
+          The database itself on the remote (absolute). With it the run fails when the last change (the time of its -wal file, or its own without one) is more than a day
           after the newest file of the replica: Litestream has stopped, and the replica would still restore without an error.
         '';
       };
@@ -148,7 +148,9 @@ let
           && [ "$(sqlite3 "$work/db" 'PRAGMA integrity_check')" = ok ] && [ "$(sqlite3 "$work/db" 'SELECT count(*) FROM sqlite_schema')" -gt 0 ]; then
           if [ -n "$3" ]; then
             newest=$(find "$work/$1.replica" -type f -printf '%T@\n' | sort -n | tail -n 1 | cut -d. -f1)
-            changed=$(ssh_ "for f in '$3' '$3-wal'; do [ ! -e \"\$f\" ] || date -r \"\$f\" +%s; done" | sort -n | tail -n 1)
+            # SQLite writes every change into the -wal file first. The database itself gets a new time also when it is only opened and
+            # closed: an app that sleeps and is woken without any change looked like a Litestream that has stopped (1 January 2027)
+            changed=$(ssh_ "if [ ! -e '$3' ]; then :; elif [ -s '$3-wal' ]; then date -r '$3-wal' +%s; else date -r '$3' +%s; fi")
             [ -n "$changed" ] || { say "$1: $3 is not there"; return 1; }
             [ "$changed" -le $((newest + 86400)) ] || { say "$1: the database changed more than a day after its replica: Litestream has stopped"; return 1; }
           fi

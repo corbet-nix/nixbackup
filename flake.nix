@@ -400,7 +400,10 @@
                 mv source full; mkdir source; ! run || fail "an empty source was taken"
                 [ -e copy/files/pictures/d.jpg ] && [ "$(rows)" = 3 ] || fail "an empty source emptied the copy"; rmdir source; mv full source
 
-                touch -d '+2 days' live/app.db; ! run || fail "a replica that stopped long ago was taken"; grep -q "has stopped" job.log || fail "it failed for another reason"
+                rm -f live/app.db-wal live/app.db-shm; touch -d '+2 days' live/app.db; ! run || fail "a replica that stopped long ago was taken"; grep -q "has stopped" job.log || fail "it failed for another reason"
+                # woken and put to sleep again: only the database's own time moved, the last change before it is long copied
+                echo frames > live/app.db-wal; run || fail "a database that was only opened was taken for a changed one"
+                touch -d '+2 days' live/app.db-wal; ! run || fail "a change that stands in the -wal file was not seen"; rm live/app.db-wal
                 touch live/app.db
 
                 cp -r source/litestream whole; find source/litestream -type f -exec truncate -s 20 {} +
